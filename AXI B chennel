@@ -1,0 +1,32 @@
+module axi4_b_channel (
+    input  wire       aclk,
+    input  wire       aresetn,
+    input  wire       push_valid,
+    output wire       push_ready,
+    input  wire [3:0] push_id,
+    input  wire [1:0] push_resp,
+    output reg  [3:0] bid,
+    output reg  [1:0] bresp,
+    output reg        bvalid,
+    input  wire       bready
+);
+
+    assign push_ready = !bvalid;
+
+    always @(posedge aclk or negedge aresetn) begin
+        if (!aresetn) begin
+            bid    <= 4'b0;
+            bresp  <= 2'b00;
+            bvalid <= 1'b0;
+        end else begin
+            if (bvalid && bready)
+                bvalid <= 1'b0;
+
+            if (push_valid && push_ready) begin
+                bid    <= push_id;
+                bresp  <= push_resp;
+                bvalid <= 1'b1;
+            end
+        end
+    end
+endmodule
