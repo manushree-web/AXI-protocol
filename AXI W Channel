@@ -1,0 +1,37 @@
+module axi4_w_channel (
+    input  wire        aclk,
+    input  wire        aresetn,
+    input  wire        allow_w,
+    input  wire [31:0] wdata,
+    input  wire [3:0]  wstrb,
+    input  wire        wlast,
+    input  wire        wvalid,
+    output wire        wready,
+    output reg         w_buf_valid,
+    input  wire        w_take,
+    output reg  [31:0] wdata_buf,
+    output reg  [3:0]  wstrb_buf,
+    output reg         wlast_buf
+);
+
+    assign wready = allow_w && !w_buf_valid;
+
+    always @(posedge aclk or negedge aresetn) begin
+        if (!aresetn) begin
+            w_buf_valid <= 1'b0;
+            wdata_buf   <= 32'b0;
+            wstrb_buf   <= 4'b0;
+            wlast_buf   <= 1'b0;
+        end else begin
+            if (w_take && w_buf_valid)
+                w_buf_valid <= 1'b0;
+
+            if (wvalid && wready) begin
+                w_buf_valid <= 1'b1;
+                wdata_buf   <= wdata;
+                wstrb_buf   <= wstrb;
+                wlast_buf   <= wlast;
+            end
+        end
+    end
+endmodule
