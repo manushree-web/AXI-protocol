@@ -1,0 +1,333 @@
+module axi4_full_ram_slave (
+    input  wire         aclk,
+    input  wire         aresetn,
+
+    // Write Address channel
+    input  wire [3:0]   s_axi_awid,
+    input  wire [31:0]  s_axi_awaddr,
+    input  wire [7:0]   s_axi_awlen,
+    input  wire [2:0]   s_axi_awsize,
+    input  wire [1:0]   s_axi_awburst,
+    input  wire         s_axi_awlock,
+    input  wire [3:0]   s_axi_awcache,
+    input  wire [2:0]   s_axi_awprot,
+    input  wire [3:0]   s_axi_awqos,
+    input  wire [3:0]   s_axi_awregion,
+    input  wire         s_axi_awvalid,
+    output wire         s_axi_awready,
+
+    // Write Data channel
+    input  wire [31:0]  s_axi_wdata,
+    input  wire [3:0]   s_axi_wstrb,
+    input  wire         s_axi_wlast,
+    input  wire         s_axi_wvalid,
+    output wire         s_axi_wready,
+// Write Response channel
+    output wire [3:0]   s_axi_bid,
+    output wire [1:0]   s_axi_bresp,
+    output wire         s_axi_bvalid,
+    input  wire         s_axi_bready,
+
+    // Read Address channel
+    input  wire [3:0]   s_axi_arid,
+    input  wire [31:0]  s_axi_araddr,
+    input  wire [7:0]   s_axi_arlen,
+    input  wire [2:0]   s_axi_arsize,
+    input  wire [1:0]   s_axi_arburst,
+    input  wire         s_axi_arlock,
+    input  wire [3:0]   s_axi_arcache,
+    input  wire [2:0]   s_axi_arprot,
+    input  wire [3:0]   s_axi_arqos,
+    input  wire [3:0]   s_axi_arregion,
+    input  wire         s_axi_arvalid,
+    output wire         s_axi_arready,
+
+    // Read Data channel
+    output wire [3:0]   s_axi_rid,
+    output wire [31:0]  s_axi_rdata,
+    output wire [1:0]   s_axi_rresp,
+    output wire         s_axi_rlast,
+    output wire         s_axi_rvalid,
+    input  wire         s_axi_rready
+);
+localparam [1:0] RESP_OKAY   = 2'b00;
+    localparam [1:0] RESP_SLVERR = 2'b10;
+    localparam [1:0] RESP_DECERR = 2'b11;
+
+    localparam [1:0] BURST_FIXED = 2'b00;
+    localparam [1:0] BURST_INCR  = 2'b01;
+    localparam [1:0] BURST_WRAP  = 2'b10;
+
+    reg [31:0] ram [0:255];
+
+    // AW channel buffer signals
+    wire        aw_allow;
+    wire        aw_buf_valid;
+    wire        aw_take;
+    wire [3:0]  awid_buf;
+    wire [31:0] awaddr_buf;
+    wire [7:0]  awlen_buf;
+    wire [2:0]  awsize_buf;
+    wire [1:0]  awburst_buf;
+    wire        awlock_buf;
+
+    // W channel buffer signals
+    wire        w_buf_valid;
+    wire        w_take;
+    wire [31:0] wdata_buf;
+    wire [3:0]  wstrb_buf;
+    wire        wlast_buf;
+
+    // B channel signals
+    wire        b_push_valid;
+    wire        b_push_ready;
+    wire [3:0]  b_push_id;
+    wire [1:0]  b_push_resp;
+
+    // AR channel buffer signals
+    wire        ar_allow;
+    wire        ar_buf_valid;
+    wire        ar_take;
+    wire [3:0]  arid_buf;
+    wire [31:0] araddr_buf;
+    wire [7:0]  arlen_buf;
+    wire [2:0]  arsize_buf;
+    wire [1:0]  arburst_buf;
+    wire        arlock_buf;
+
+    // R channel signals
+    wire        r_push_valid;
+    wire        r_push_ready;
+    wire        r_pop_valid;
+    wire [3:0]  r_push_id;
+    wire [31:0] r_push_data;
+    wire [1:0]  r_push_resp;
+    wire        r_push_last;
+
+    // Write controller state
+    reg         write_active;
+    reg [3:0]   write_id;
+    reg [31:0]  write_addr;
+    reg [7:0]   write_len;
+    reg [7:0]   write_count;
+    reg [1:0]   write_burst;
+    reg [1:0]   write_error;
+
+    // Read controller state
+    reg         read_active;
+    reg         read_waiting_for_r;
+    reg [3:0]   read_id;
+    reg [31:0]  read_addr;
+    reg [7:0]   read_len;
+    reg [7:0]   read_count;
+    reg [1:0]   read_burst;
+    reg [1:0]   read_base_resp;
+
+    wire write_addr_bad;
+    wire read_addr_bad;
+    wire write_last_expected;
+
+    assign write_addr_bad = (write_addr[31:10] != 22'b0);
+    assign read_addr_bad  = (read_addr[31:10] != 22'b0);
+    assign write_last_expected = (write_count == write_len);
+
+    assign aw_allow = !write_active && !s_axi_bvalid;
+    assign aw_take  = aw_buf_valid && aw_allow;
+    assign w_take   = write_active && w_buf_valid;
+
+    assign ar_allow = !read_active && !s_axi_rvalid;
+    assign ar_take  = ar_buf_valid && ar_allow;
+
+    assign b_push_valid = w_take && write_last_expected;
+    assign b_push_id    = write_id;
+
+    assign r_push_valid = read_active && !read_waiting_for_r;
+    assign r_push_id    = read_id;
+    assign r_push_last  = (read_count == read_len);
+
+    function [1:0] validate_request;
+        input [31:0] address;
+        input [7:0]  length;
+        input [2:0]  size;
+        input [1:0]  burst;
+        input        lock;
+        reg [32:0]   last_start;
+        begin
+            validate_request = RESP_OKAY;
+            last_start = {1'b0, address} + ({25'b0, length} << 2);
+
+            // This RAM implements aligned, full-width 32-bit transfers.
+            if (lock || size != 3'd2 || address[1:0] != 2'b00 || burst == 2'b11)
+                validate_request = RESP_SLVERR;
+            else if (burst == BURST_FIXED && length > 8'd15)
+            validate_request = RESP_SLVERR;
+            else if (burst == BURST_WRAP &&
+                     !(length == 8'd1 || length == 8'd3 ||
+                       length == 8'd7 || length == 8'd15))
+                validate_request = RESP_SLVERR;
+            else if (burst == BURST_INCR &&
+                     (last_start[32] || last_start[31:12] != address[31:12]))
+                validate_request = RESP_SLVERR;
+        end
+    endfunction
+
+    function [31:0] next_burst_address;
+        input [31:0] address;
+        input [7:0]  length;
+        input [1:0]  burst;
+        reg [8:0]    beat_total;
+        reg [31:0]   wrap_mask;
+        begin
+            case (burst)
+                BURST_FIXED: next_burst_address = address;
+                BURST_INCR:  next_burst_address = address + 32'd4;
+                BURST_WRAP: begin
+                    beat_total = {1'b0, length} + 9'd1;
+                    wrap_mask = (beat_total << 2) - 1'b1;
+                    next_burst_address = (address & ~wrap_mask) |
+                                         ((address + 32'd4) & wrap_mask);
+                                         end
+                default: next_burst_address = address;
+            endcase
+        end
+    endfunction
+
+    axi4_aw_channel u_aw_channel (
+        .aclk(aclk), .aresetn(aresetn), .allow_aw(aw_allow),
+        .awid(s_axi_awid), .awaddr(s_axi_awaddr), .awlen(s_axi_awlen),
+        .awsize(s_axi_awsize), .awburst(s_axi_awburst), .awlock(s_axi_awlock),
+        .awvalid(s_axi_awvalid), .awready(s_axi_awready),
+        .aw_buf_valid(aw_buf_valid), .aw_take(aw_take),
+        .awid_buf(awid_buf), .awaddr_buf(awaddr_buf), .awlen_buf(awlen_buf),
+        .awsize_buf(awsize_buf), .awburst_buf(awburst_buf), .awlock_buf(awlock_buf)
+    );
+
+    axi4_w_channel u_w_channel (
+        .aclk(aclk), .aresetn(aresetn), .allow_w(write_active),
+        .wdata(s_axi_wdata), .wstrb(s_axi_wstrb), .wlast(s_axi_wlast),
+        .wvalid(s_axi_wvalid), .wready(s_axi_wready),
+        .w_buf_valid(w_buf_valid), .w_take(w_take),
+        .wdata_buf(wdata_buf), .wstrb_buf(wstrb_buf), .wlast_buf(wlast_buf)
+    );
+axi4_b_channel u_b_channel (
+        .aclk(aclk), .aresetn(aresetn),
+        .push_valid(b_push_valid), .push_ready(b_push_ready),
+        .push_id(b_push_id), .push_resp(b_push_resp),
+        .bid(s_axi_bid), .bresp(s_axi_bresp),
+        .bvalid(s_axi_bvalid), .bready(s_axi_bready)
+    );
+
+    axi4_ar_channel u_ar_channel (
+        .aclk(aclk), .aresetn(aresetn), .allow_ar(ar_allow),
+        .arid(s_axi_arid), .araddr(s_axi_araddr), .arlen(s_axi_arlen),
+        .arsize(s_axi_arsize), .arburst(s_axi_arburst), .arlock(s_axi_arlock),
+        .arvalid(s_axi_arvalid), .arready(s_axi_arready),
+        .ar_buf_valid(ar_buf_valid), .ar_take(ar_take),
+        .arid_buf(arid_buf), .araddr_buf(araddr_buf), .arlen_buf(arlen_buf),
+        .arsize_buf(arsize_buf), .arburst_buf(arburst_buf), .arlock_buf(arlock_buf)
+    );
+
+    axi4_r_channel u_r_channel (
+        .aclk(aclk), .aresetn(aresetn),
+        .push_valid(r_push_valid), .push_ready(r_push_ready),
+        .push_id(r_push_id), .push_data(r_push_data),
+        .push_resp(r_push_resp), .push_last(r_push_last),
+        .rid(s_axi_rid), .rdata(s_axi_rdata), .rresp(s_axi_rresp),
+        .rlast(s_axi_rlast), .rvalid(s_axi_rvalid), .rready(s_axi_rready),
+        .pop_valid(r_pop_valid)
+    );
+
+    assign b_push_resp = (write_error == RESP_DECERR || write_addr_bad) ? RESP_DECERR :
+     ((write_error == RESP_SLVERR ||
+                           wlast_buf != write_last_expected) ? RESP_SLVERR : RESP_OKAY);
+
+    assign r_push_resp = (read_base_resp != RESP_OKAY) ? read_base_resp :
+                         (read_addr_bad ? RESP_DECERR : RESP_OKAY);
+    assign r_push_data = (r_push_resp == RESP_OKAY) ? ram[read_addr[9:2]] : 32'b0;
+
+    always @(posedge aclk or negedge aresetn) begin
+        if (!aresetn) begin
+            write_active <= 1'b0;
+            write_id     <= 4'b0;
+            write_addr   <= 32'b0;
+            write_len    <= 8'b0;
+            write_count  <= 8'b0;
+            write_burst  <= BURST_FIXED;
+            write_error  <= RESP_OKAY;
+        end else begin
+            if (aw_take) begin
+                write_active <= 1'b1;
+                write_id     <= awid_buf;
+                write_addr   <= awaddr_buf;
+                write_len    <= awlen_buf;
+                write_count  <= 8'b0;
+                write_burst  <= awburst_buf;
+                write_error  <= validate_request(
+                                    awaddr_buf, awlen_buf,
+                                    awsize_buf, awburst_buf, awlock_buf);
+            end else if (w_take) begin
+            if (write_error == RESP_OKAY && !write_addr_bad) begin
+                    ram[write_addr[9:2]] <=
+                        (ram[write_addr[9:2]] &
+                         {{8{~wstrb_buf[3]}}, {8{~wstrb_buf[2]}},
+                          {8{~wstrb_buf[1]}}, {8{~wstrb_buf[0]}}}) |
+                        (wdata_buf &
+                         {{8{wstrb_buf[3]}}, {8{wstrb_buf[2]}},
+                          {8{wstrb_buf[1]}}, {8{wstrb_buf[0]}}});
+                end
+
+                if (write_last_expected) begin
+                    write_active <= 1'b0;
+                end else begin
+                    write_count <= write_count + 8'd1;
+                    write_addr  <= next_burst_address(write_addr, write_len, write_burst);
+                    if (write_addr_bad)
+                        write_error <= RESP_DECERR;
+                    else if (write_error == RESP_OKAY &&
+                             wlast_buf != write_last_expected)
+                        write_error <= RESP_SLVERR;
+                end
+            end
+        end
+    end
+
+    always @(posedge aclk or negedge aresetn) begin
+        if (!aresetn) begin
+            read_active        <= 1'b0;
+            read_waiting_for_r <= 1'b0;
+            read_id            <= 4'b0;
+               read_addr          <= 32'b0;
+            read_len           <= 8'b0;
+            read_count         <= 8'b0;
+            read_burst         <= BURST_FIXED;
+            read_base_resp     <= RESP_OKAY;
+        end else begin
+            if (ar_take) begin
+                read_active        <= 1'b1;
+                read_waiting_for_r <= 1'b0;
+                read_id            <= arid_buf;
+                read_addr          <= araddr_buf;
+                read_len           <= arlen_buf;
+                read_count         <= 8'b0;
+                read_burst         <= arburst_buf;
+                read_base_resp     <= validate_request(
+                                         araddr_buf, arlen_buf,
+                                         arsize_buf, arburst_buf, arlock_buf);
+            end else begin
+                if (r_push_valid && r_push_ready)
+                    read_waiting_for_r <= 1'b1;
+
+                if (r_pop_valid) begin
+                    if (read_count == read_len) begin
+                        read_active        <= 1'b0;
+                        read_waiting_for_r <= 1'b0;
+                    end else begin
+                        read_count         <= read_count + 8'd1;
+                        read_addr          <= next_burst_address(read_addr, read_len, read_burst);
+                        read_waiting_for_r <= 1'b0;
+                    end
+                end
+            end
+        end
+    end
+endmodule
