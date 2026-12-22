@@ -1,0 +1,48 @@
+module axi4_ar_channel (
+    input  wire        aclk,
+    input  wire        aresetn,
+    input  wire        allow_ar,
+    input  wire [3:0]  arid,
+    input  wire [31:0] araddr,
+    input  wire [7:0]  arlen,
+    input  wire [2:0]  arsize,
+    input  wire [1:0]  arburst,
+    input  wire        arlock,
+    input  wire        arvalid,
+    output wire        arready,
+    output reg         ar_buf_valid,
+    input  wire        ar_take,
+    output reg  [3:0]  arid_buf,
+    output reg  [31:0] araddr_buf,
+    output reg  [7:0]  arlen_buf,
+    output reg  [2:0]  arsize_buf,
+    output reg  [1:0]  arburst_buf,
+    output reg         arlock_buf
+);
+
+    assign arready = allow_ar && !ar_buf_valid;
+    always @(posedge aclk or negedge aresetn) begin
+        if (!aresetn) begin
+            ar_buf_valid <= 1'b0;
+            arid_buf     <= 4'b0;
+            araddr_buf   <= 32'b0;
+             arlen_buf    <= 8'b0;
+            arsize_buf   <= 3'b0;
+            arburst_buf  <= 2'b0;
+            arlock_buf   <= 1'b0;
+        end else begin
+            if (ar_take && ar_buf_valid)
+                ar_buf_valid <= 1'b0;
+
+            if (arvalid && arready) begin
+                ar_buf_valid <= 1'b1;
+                arid_buf     <= arid;
+                araddr_buf   <= araddr;
+                arlen_buf    <= arlen;
+                arsize_buf   <= arsize;
+                arburst_buf  <= arburst;
+                arlock_buf   <= arlock;
+            end
+        end
+    end
+endmodule
