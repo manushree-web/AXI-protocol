@@ -1,0 +1,42 @@
+module axi4_r_channel (
+    input  wire        aclk,
+    input  wire        aresetn,
+    input  wire        push_valid,
+    output wire        push_ready,
+    input  wire [3:0]  push_id,
+    input  wire [31:0] push_data,
+    input  wire [1:0]  push_resp,
+    input  wire        push_last,
+    output reg  [3:0]  rid,
+    output reg  [31:0] rdata,
+    output reg  [1:0]  rresp,
+    output reg         rlast,
+    output reg         rvalid,
+    input  wire        rready,
+    output wire        pop_valid
+);
+
+    assign push_ready = !rvalid;
+    assign pop_valid  = rvalid && rready;
+
+    always @(posedge aclk or negedge aresetn) begin
+        if (!aresetn) begin
+            rid    <= 4'b0;
+            rdata  <= 32'b0;
+            rresp  <= 2'b00;
+            rlast  <= 1'b0;
+            rvalid <= 1'b0;
+        end else begin
+            if (pop_valid)
+                rvalid <= 1'b0;
+
+            if (push_valid && push_ready) begin
+                rid    <= push_id;
+                rdata  <= push_data;
+                rresp  <= push_resp;
+                rlast  <= push_last;
+                rvalid <= 1'b1;
+            end
+        end
+    end
+endmodule
