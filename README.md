@@ -94,3 +94,7 @@ The RAM covers byte addresses `0x00000000` through `0x000003FF`. Transfers are a
 | `2'b11` — `DECERR` | Address is outside the implemented RAM. |
 ##simulation waveform
 ![AXI simulation waveform](AXI_waveform.png)
+##simulation waveform
+![AXI simulation waveform](AXI_waveform1.png)
+##simulation waveform
+![AXI simulation waveform](AXI_waveform2.png)
